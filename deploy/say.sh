@@ -73,6 +73,64 @@ if [ "${1:-}" = "--stream" ]; then
     play_url "$2"
 fi
 
+# A briefing the listener cut short is not a briefing they heard.
+#
+# Saying "小爱同学" or "关闭" stops whatever is being read out, and the
+# announcement was then marked as played: one question in the middle of the
+# morning sweep threw away the other 1600 characters for good. In --queued
+# mode (used by console-poller.sh for announcements) the text is spoken piece
+# by piece, and what has not been said yet is kept in RESUME_FILE. The agent
+# creates HOLD_FILE while a conversation is in progress, so the pieces stop
+# at the next boundary instead of talking over it, and deletes RESUME_FILE
+# when the listener says to stop. console-poller.sh calls "--resume" once the
+# conversation is over, and the rest is read from where it broke off.
+HOLD_FILE=/tmp/xiaoai-briefing-hold
+RESUME_FILE=/tmp/xiaoai-resume.txt
+PAUSED_FILE=/tmp/xiaoai-resume-paused
+CHUNK_BYTES=600
+
+if [ "${1:-}" = "--queued" ] || [ "${1:-}" = "--resume" ]; then
+    self=$0
+    if [ "${1:-}" = "--resume" ]; then
+        queued_text=$(cat "$RESUME_FILE" 2>/dev/null)
+    else
+        queued_text=${2:-}
+    fi
+    [ -n "$queued_text" ] || { rm -f "$RESUME_FILE"; exit 0; }
+    # BusyBox sed matches bytes, so a bracket expression would cut multibyte
+    # punctuation in half; match each mark as a whole string.
+    printf '%s' "$queued_text" | sed -e 's/。/。\n/g' -e 's/！/！\n/g' \
+        -e 's/？/？\n/g' -e 's/；/；\n/g' -e 's/，/，\n/g' \
+        >/tmp/xiaoai-say-parts 2>/dev/null
+    : >/tmp/xiaoai-say-chunks
+    buf=""
+    while IFS= read -r part; do
+        [ -n "$part" ] || continue
+        if [ -n "$buf" ] && [ $((${#buf} + ${#part})) -gt $CHUNK_BYTES ]; then
+            printf '%s\n' "$buf" >>/tmp/xiaoai-say-chunks
+            buf="$part"
+        else
+            buf="$buf$part"
+        fi
+    done < /tmp/xiaoai-say-parts
+    [ -n "$buf" ] && printf '%s\n' "$buf" >>/tmp/xiaoai-say-chunks
+    rm -f /tmp/xiaoai-say-parts
+    total=$(wc -l </tmp/xiaoai-say-chunks)
+    n=1
+    while [ "$n" -le "$total" ]; do
+        # Everything from here on is what the listener has not heard yet.
+        tail -n +"$n" /tmp/xiaoai-say-chunks | tr -d '\n' > "$RESUME_FILE"
+        if [ -f "$HOLD_FILE" ]; then
+            exit 3   # a conversation started; the rest waits in RESUME_FILE
+        fi
+        chunk=$(sed -n "${n}p" /tmp/xiaoai-say-chunks)
+        "$self" "$chunk" || exit 1
+        n=$((n + 1))
+    done
+    rm -f "$RESUME_FILE" "$PAUSED_FILE"
+    exit 0
+fi
+
 native_only=0
 if [ "${1:-}" = "--native" ]; then native_only=1; shift; fi
 text=$1

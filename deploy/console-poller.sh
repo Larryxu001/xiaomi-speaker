@@ -80,11 +80,17 @@ handle_announcement() {
     [ "$ann_id" = "$line" ] && return 0  # no tab found, malformed; skip
     log "announcement #$ann_id: $text"
     if [ -x "$AGENT_HOME/say.sh" ]; then
-        "$AGENT_HOME/say.sh" "$text" >/dev/null 2>&1
+        # --queued: spoken piece by piece, so a conversation started in the
+        # middle leaves the rest in /tmp/xiaoai-resume.txt instead of
+        # throwing it away (see resume_cut_briefing below).
+        "$AGENT_HOME/say.sh" --queued "$text" >/dev/null 2>&1
     else
         /usr/sbin/tts_play.sh --notify-pns "$text" >/dev/null 2>&1
     fi
     spoken=$?
+    # 3 = the listener started talking to the speaker. They heard part of it
+    # and the rest is waiting, so this one counts as delivered.
+    [ "$spoken" = 3 ] && spoken=0
     # Acknowledging means "the listener heard this". Three morning briefings
     # were acknowledged while the speaker stayed silent, because the ack was
     # sent whatever happened. A failed one is retried on the next poll and,
@@ -164,11 +170,24 @@ report_status() {
         "$CONSOLE_URL/api/device/status" >/dev/null 2>&1
 }
 
+# What a conversation cut off is read out once the conversation is over.
+# say.sh keeps the unsaid part in /tmp/xiaoai-resume.txt; the agent holds it
+# back while it is listening, and deletes it when the listener says to stop.
+resume_cut_briefing() {
+    [ -s /tmp/xiaoai-resume.txt ] || return 0
+    [ -f /tmp/xiaoai-briefing-hold ] && return 0   # still in a conversation
+    [ -f /tmp/xiaoai-resume-paused ] && return 0   # "暂停": waits for "继续"
+    [ -x "$AGENT_HOME/say.sh" ] || return 0
+    log "接着念被打断的播报"
+    "$AGENT_HOME/say.sh" --resume >/dev/null 2>&1
+}
+
 log "starting; console=$CONSOLE_URL interval=${CHECK_INTERVAL}s"
 while true; do
     sync_config
     sync_wake_clips
     handle_announcement
+    resume_cut_briefing
     report_status
     sleep "$CHECK_INTERVAL"
 done

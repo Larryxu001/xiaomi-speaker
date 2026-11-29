@@ -4,6 +4,7 @@ mod asr;
 mod sentences;
 mod failover;
 mod base;
+mod briefing;
 mod capture;
 mod config;
 mod device;
@@ -302,6 +303,9 @@ async fn run_turn(
     followup_rx: mpsc::Receiver<SpeechTurn>,
 ) -> anyhow::Result<()> {
     let active_turn_id = Arc::new(AtomicU64::new(first_turn.id()));
+    // A briefing being read out stops at the next sentence while we listen,
+    // instead of talking over the conversation; the rest is read afterwards.
+    briefing::hold();
     let result = run_session(
         state.clone(),
         speech.clone(),
@@ -320,6 +324,7 @@ async fn run_turn(
     state.music.end_listening_duck().await;
     state.music.restore_after_interruption().await;
     state.airplay.restore_after_interruption().await;
+    briefing::release();
     result
 }
 
@@ -617,9 +622,11 @@ async fn run_session(
             }
             if resume {
                 state.music.resume().await;
+                briefing::unpause();
                 info!("继续播放，对话结束");
             } else {
                 state.music.pause().await;
+                briefing::pause();
                 info!("暂停播放，对话结束");
             }
             speech.finish_dialog(turn_id).await?;
@@ -639,6 +646,9 @@ async fn run_session(
                 // Always: the sound may be a story, an alarm or a briefing
                 // that we did not start (see MusicService::stop).
                 state.music.stop().await;
+                // Stopping means stopping: an announcement cut short here is
+                // not read out again afterwards.
+                briefing::drop_rest();
             }
             info!("用户要结束，对话结束");
             if let Err(err) = state.device.speak("好的").await {
@@ -1097,11 +1107,13 @@ async fn handle_text(state: &TurnState, text: &str, aloud: bool) -> String {
     };
     if let Some(resume) = pause_intent(command) {
         let result = if resume { state.music.resume().await } else { state.music.pause().await };
+        if resume { briefing::unpause() } else { briefing::pause() }
         return format!("{notes}{}：{result}", if resume { "继续播放" } else { "暂停播放" });
     }
     if let Some(stop_music) = exit_intent(command) {
         if stop_music {
             state.music.stop().await;
+            briefing::drop_rest();
         }
         return format!("{notes}结束对话（停止音乐：{stop_music}）");
     }

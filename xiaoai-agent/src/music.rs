@@ -562,8 +562,12 @@ impl MusicService {
         // own player made the model answer "nothing is playing" while the room
         // was full of sound, so it never stopped it.
         let native = native_status().await == Some(1);
+        // A briefing the listener interrupted is finished once the
+        // conversation ends, so "nothing is playing" would be wrong.
+        let briefing_waiting = crate::briefing::is_waiting();
         let state = self.state.lock().await;
         json!({
+            "briefing_waiting": briefing_waiting,
             "playing": state.current.is_some() || native,
             "our_player": state.current.is_some(),
             "native_playing": native,
