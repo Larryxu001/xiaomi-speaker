@@ -3,6 +3,9 @@ services:
     build: .
     container_name: xiaoai-console
     restart: unless-stopped
+    # The server is shared with other projects: a runaway console must not
+    # take their memory. It normally uses ~120 MiB.
+    mem_limit: 512m
     ports:
       - "127.0.0.1:8088:8000"   # reverse-proxy (nginx) terminates TLS and forwards here
     volumes:
