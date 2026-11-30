@@ -41,3 +41,4 @@ console/.venv/
 
 # Daily log-review reports, written in Chinese for the owner only.
 日志排查/
+迁移清单.md
